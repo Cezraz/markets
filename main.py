@@ -1,8 +1,8 @@
-from pydoc import html
+# from pydoc import html
 
-from aiogram.enums import ParseMode
+# from aiogram.enums import ParseMode
 
-from data import getAllData
+from data import getAllDataAsync
 import asyncio
 import logging
 from aiogram import Bot, Dispatcher, types, F
@@ -26,7 +26,7 @@ async def cmd_start(message: types.Message):
 
 @dp.message(F.text)
 async def echo_with_time(message: types.Message):
-    res = getAllData(message.text)
+    res = await getAllDataAsync(message.text)
     for i in range(len(res)):
         res_str = "<u><b>"+str(list(res.keys())[i])+"</b></u>\n"
         res_list = list(res.values())[i]

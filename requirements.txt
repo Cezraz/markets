@@ -1,0 +1,5 @@
+curl-cffi==0.7.1
+aiogram>=3.0.0
+pydantic-settings
+playwright==1.48.0
+cloudscraper

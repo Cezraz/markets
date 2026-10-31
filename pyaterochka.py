@@ -1,67 +1,49 @@
-import json
-import requests
-import csv
+import logging
+from curl_cffi import requests as curl_requests
 
-def pDoCsv(search):
-    offset = 0
-    url_1 = "https://5d.5ka.ru/api/catalog/v2/stores/35QR/search?q="+search+"&mode=store&offset="+str(offset)+"&query_type=fuzzy&include_restrict=true&limit=200"
-    url = "https://5d.5ka.ru/api/catalog/v2/stores/35QR/search"
+logger = logging.getLogger(__name__)
+
+
+def pyaterochka_search(query: str):
+    url = "https://5d.5ka.ru/api/catalog/v3/stores/384T/search"
 
     headers = {
-        'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
-        'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
-        'cache-control': 'no-cache',
-        'dnt': '1',
-        'pragma': 'no-cache',
-        'priority': 'u=0, i',
-        'sec-ch-ua': '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
-        'sec-fetch-dest': 'document',
-        'sec-fetch-mode': 'navigate',
-        'sec-fetch-site': 'none',
-        'sec-fetch-user': '?1',
-        'upgrade-insecure-requests': '1',
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://5ka.ru/",
+        "Origin": "https://5ka.ru",
+        "X-DEVICE-ID": "f9869ab9-08f2-4f03-9d1b-dcbdac8bff03",
+        "X-APP-VERSION": "0.1.1.dev",
+        "X-PLATFORM": "webapp",
+        "X-TENANT-ID": "TC5",
+        "x-capabilities": "tenant=ts5;clientVersion=0.1.1;timezone=+3;OS=webapp/;teamId=x5m;",
     }
 
     params = {
-        'q': search,
-        'mode': 'store',
-        'offset': offset,
-        'query_type': 'fuzzy',
-        'include_restrict': 'true',
-        'limit': 200,
+        "mode": "delivery",
+        "include_restrict": "true",
+        "q": query,
+        "limit": "12"
     }
 
-    response = requests.get(url, headers=headers, params=params)
-    data = response.json()
-    #print(data)
-    if not data['products']:
-        with open('5ka.csv', 'w+', newline='') as csvfile:
-            writer = csv.writer(csvfile, delimiter=';',
-                                quotechar='|', quoting=csv.QUOTE_MINIMAL)
-        print("Not found")
-        return
-    for i in range(len(data['products'])):
+    try:
+        # ЖЕСТКИЙ таймаут 3.0 секунды. Если сеть виснет, мы прервем это немедленно.
+        response = curl_requests.get(url, headers=headers, params=params, timeout=3.0, impersonate="chrome124")
 
-        if not data['products'][i]['promo']:
-            true_price = data['products'][i]['prices']['regular']
-        elif not data['products'][i]['prices']['regular'] and not data['products'][i]['prices']['cpd_promo_price']:
-            true_price = data['products'][i]['prices']['discount']
-        else:
-            true_price = data['products'][i]['prices']['cpd_promo_price']
+        if response.status_code != 200:
+            return []
 
-        if offset == 0 and i == 0:
-            with open('5ka.csv', 'w+', newline='', encoding="utf-8") as csvfile:
-                writer = csv.writer(csvfile, delimiter=';',
-                                    quotechar='|', quoting=csv.QUOTE_MINIMAL)
-                writer.writerow([str(data['products'][i]['name'])] + [true_price])
-        else:
-            with open('5ka.csv', 'a+', newline='', encoding="utf-8") as csvfile:
-                writer = csv.writer(csvfile, delimiter=';',
-                                    quotechar='|', quoting=csv.QUOTE_MINIMAL)
-                writer.writerow([str(data['products'][i]['name'])] + [true_price])
-        print(str(data['products'][i]['name']) + " " + str(true_price))
+        data = response.json()
+        results = []
+        for item in data.get("products", [])[:12]:
+            prices = item.get("prices", {})
+            price = prices.get("cpd_promo_price") or prices.get("discount") or prices.get("regular", "0")
+            results.append({
+                "name": item.get("name", "Неизвестный товар"),
+                "price": str(price)
+            })
+        return results
 
-pDoCsv("Гриджо Каза Дефра")
+    except Exception:
+        # Ловим ЛЮБУЮ ошибку (таймаут, 403, разрыв сети) и молча возвращаем пустоту
+        return []

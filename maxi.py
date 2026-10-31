@@ -1,58 +1,66 @@
 import requests
-from bs4 import BeautifulSoup
-import csv
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-import firebase_admin
-from firebase_admin import credentials
-from firebase_admin import db
+import logging
 
-def maxiDoCsv(search):
-    #search ="adrenaline"
-    driver = webdriver.Chrome()
-    # загрузка страницы
-    driver.get('https://maxi-retail.ru/arhangelsk/search?q='+search)
+logger = logging.getLogger(__name__)
 
-    # ожидание загрузки элемента
-    elems=driver.find_elements(By.CLASS_NAME,"Paginate_link__2aPHY")
-    total_pages = 1
-    if elems:
-        total_pages = int(elems[-1].text)
-        print(total_pages)
-    driver.close()
 
-    for i in range(total_pages):
-        response = requests.get("https://maxi-retail.ru/arhangelsk/search?offer=false&sort=POPULAR&q="+search+"&id=&page="+str(i))
-        soup = BeautifulSoup(response.text,"html.parser")
+def maxi_search(query: str):
+    """
+    Простой GET-запрос к API maxi.today
+    """
+    url = "https://maxi.today/api/v4/delivery-web/product/list"
 
-        data_name = list(soup.find_all("span",class_="sc-bdvvtL fdJFhe Item_card__name__3q8_q"))
-        names = []
+    params = {
+        'q': query,
+        'filter_offer': 'false',
+        'city_code': 'arhangelsk',
+        'sort': 'POPULAR',
+        'page_number': '0',
+        'page_size': '24'
+    }
 
-        for item in data_name:
-            temp_str = str(item).replace("/span>","")
-            ind = temp_str.rfind(">")
-            names.append(temp_str[ind+1:len(temp_str)-1])
+    headers = {
+        'Accept': 'application/json',
+        'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Referer': 'https://maxi-retail.ru/',
+        'Origin': 'https://maxi-retail.ru',
+        'ApplicationVersion': '26.20.0',
+        'PlatformName': 'WEB',
+        'CityCode': 'arhangelsk',
+    }
 
-        data_price = list(soup.find_all("span",class_="sc-bdvvtL eIXxjy"))
-        prices = []
+    cookies = {
+        'city': 'arhangelsk'
+    }
 
-        for item in data_price:
-            temp_str = str(item).replace("/span>","")
-            ind = temp_str.rfind(">")
-            prices.append(temp_str[ind+1:len(temp_str)-2])
+    try:
+        session = requests.Session()
+        response = session.get(url, headers=headers, params=params, cookies=cookies, timeout=10)
+        response.raise_for_status()
 
-        if i == 0:
-            with open('maxi.csv', 'w', newline='', encoding="utf-8") as csvfile:
-                writer = csv.writer(csvfile, delimiter=';',
-                                        quotechar ='|', quoting=csv.QUOTE_MINIMAL)
-                for j in range(len(prices)):
-                    writer.writerow([names[j]]+[prices[j]])
-        else:
-            with open('maxi.csv', 'a+', newline='', encoding="utf-8") as csvfile:
-                writer = csv.writer(csvfile, delimiter=';',
-                                        quotechar ='|', quoting=csv.QUOTE_MINIMAL)
-                for j in range(len(prices)):
-                    writer.writerow([names[j]]+[prices[j]])
-        print("Обработано "+str(i+1)+" страниц(a/ы) из "+str(total_pages))
+        data = response.json()
 
-#maxiDoCsv("321321321")
+        # ВАЖНО: response - это СПИСОК товаров, а не словарь!
+        products = data.get('response', [])
+
+        results = []
+        for item in products:
+            name = item.get('name', '')
+            # Цена может быть в разных полях
+            price = (item.get('price_with_discount') or
+                     item.get('sale_price') or
+                     item.get('price') or
+                     item.get('regular_price', 0))
+
+            if name and price:
+                results.append({
+                    'name': name,
+                    'price': str(price)[:-2]+".99"
+                })
+
+        logger.info(f"Maxi: найдено {len(results)} товаров")
+        return results
+
+    except Exception as e:
+        logger.error(f"Maxi ошибка: {e}")
+        return []
