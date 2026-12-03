@@ -6,6 +6,11 @@ class Settings(BaseSettings):
     # Желательно вместо str использовать SecretStr
     # для конфиденциальных данных, например, токена бота
     bot_token: SecretStr
+    proxy_url: str | None = None
+    pyaterochka_limit: int = 12    # сколько товаров запрашивать
+    pyaterochka_store: str = "384T"  # код магазина
+    bristol_headless: bool = True
+    bristol_shop_number: str = "f2585371-966a-11ee-b6df-00505684e1a4"
 
     # Начиная со второй версии pydantic, настройки класса настроек задаются
     # через model_config

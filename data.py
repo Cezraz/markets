@@ -2,50 +2,52 @@ import asyncio
 import time
 import logging
 from typing import Dict, List, Any
+
 import requests
-from curl_cffi import requests as curl_requests
 
 logger = logging.getLogger(__name__)
 
-# --- НАСТРОЙКИ КЭШИРОВАНИЯ ---
-_search_cache = {}
-CACHE_TTL = 300  # Время жизни кэша в секундах (5 минут)
+# --- КЭШ (5 минут) ---
+_search_cache: Dict[str, Any] = {}
+CACHE_TTL = 300
 
 
-def get_from_cache(query: str) -> Any:
-    cache_key = query.lower().strip()
-    if cache_key in _search_cache:
-        data, timestamp = _search_cache[cache_key]
-        if time.time() - timestamp < CACHE_TTL:
-            return data
-    return None
+def _to_pairs(results) -> List[List[str]]:
+    """Единый формат для main.py: [[name, price], ...].
+    Принимает и словари {'name':..., 'price':...}, и уже готовые пары."""
+    pairs: List[List[str]] = []
+    for item in results or []:
+        if isinstance(item, dict):
+            pairs.append([str(item.get("name", "Неизвестный товар")),
+                          str(item.get("price", "0"))])
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            pairs.append([str(item[0]), str(item[1])])
+    return pairs
 
-
-def save_to_cache(query: str, data: Any):
-    cache_key = query.lower().strip()
-    _search_cache[cache_key] = (data, time.time())
-    now = time.time()
-    for key in list(_search_cache.keys()):
-        if now - _search_cache[key][1] >= CACHE_TTL:
-            del _search_cache[key]
-
-
-# --- ФУНКЦИИ ПОЛУЧЕНИЯ ДАННЫХ ---
 
 async def fetch_5ka(query: str) -> List[List[str]]:
     from pyaterochka import pyaterochka_search
+    from config_reader import config
+
+    limit = getattr(config, "pyaterochka_limit", 12)
+    store = getattr(config, "pyaterochka_store", "384T")
+
+    async def _do():
+        loop = asyncio.get_running_loop()
+        try:
+            # новая версия pyaterochka.py (с весом и лимитом)
+            return await loop.run_in_executor(
+                None, lambda: pyaterochka_search(query, limit=limit, store=store))
+        except TypeError:
+            # старая версия pyaterochka.py (принимает только query)
+            return await loop.run_in_executor(None, pyaterochka_search, query)
+
     try:
-        loop = asyncio.get_event_loop()
-        # АБСОЛЮТНЫЙ ТАЙМАУТ 4.0 СЕКУНДЫ.
-        # Если pyaterochka_search не вернет результат за 4 сек, мы прерываем её и идем дальше.
-        results = await asyncio.wait_for(
-            loop.run_in_executor(None, pyaterochka_search, query),
-            timeout=4.0
-        )
-        logger.info(f"5ka: найдено {len(results)} товаров")
-        return [[item["name"], str(item["price"])] for item in results]
+        pairs = _to_pairs(await asyncio.wait_for(_do(), timeout=6.0))
+        logger.info(f"5ka: найдено {len(pairs)} товаров")
+        return pairs
     except asyncio.TimeoutError:
-        logger.warning("5ka: превышен лимит времени (4 сек), пропускаем магазин")
+        logger.warning("5ka: таймаут (4 сек), пропускаем")
         return []
     except Exception as e:
         logger.error(f"5ka ошибка: {e}")
@@ -53,103 +55,137 @@ async def fetch_5ka(query: str) -> List[List[str]]:
 
 
 async def fetch_magnit(query: str) -> List[List[str]]:
-    url = "https://magnit.ru/webgate/v2/goods/search"
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'X-Client-Name': 'magnit'
-    }
-    payload = {
-        "includeForAdults": True,
-        "term": query,
-        "pagination": {"offset": 0, "limit": 36},
-        "sort": {"order": "desc", "type": "popularity"},
-        "storeCode": "290053",
-        "storeType": "1",
-        "catalogType": "1"
-    }
-    try:
-        loop = asyncio.get_event_loop()
-        response = await loop.run_in_executor(None,
-                                              lambda: requests.post(url, headers=headers, json=payload, timeout=10))
+    async def _do():
+        url = "https://magnit.ru/webgate/v2/goods/search"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-Client-Name": "magnit",
+            "Referer": "https://magnit.ru/",
+        }
+        payload = {
+            "includeForAdults": True,
+            "term": query,
+            "pagination": {"offset": 0, "limit": 36},
+            "sort": {"order": "desc", "type": "popularity"},
+            "storeCode": "290053",
+            "storeType": "1",
+            "catalogType": "1",
+        }
+        loop = asyncio.get_running_loop()
+        response = await loop.run_in_executor(
+            None, lambda: requests.post(url, headers=headers, json=payload, timeout=5))
         response.raise_for_status()
         data = response.json()
         results = []
-        for item in data.get('items', [])[:36]:
-            price_raw = str(item.get('price', '0'))
+        for item in data.get("items", [])[:36]:
+            price_raw = str(item.get("price", "0"))
             try:
                 price = f"{float(price_raw) / 100:.2f}"
             except ValueError:
                 price = price_raw
-            results.append([item.get('name', 'Неизвестно'), price])
+            results.append([item.get("name", "Неизвестно"), price])
         return results
+
+    try:
+        pairs = _to_pairs(await asyncio.wait_for(_do(), timeout=6.0))
+        logger.info(f"Magnit: найдено {len(pairs)} товаров")
+        return pairs
+    except asyncio.TimeoutError:
+        logger.warning("Magnit: таймаут (6 сек), пропускаем")
+        return []
     except Exception as e:
         logger.error(f"Magnit ошибка: {e}")
         return []
 
 
 async def fetch_bristol(query: str) -> List[List[str]]:
-    from bristol import bristol_search
+    from bristol import bristol_search_async
     try:
-        loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(None, bristol_search, query)
-        logger.info(f"Bristol: найдено {len(results)} товаров")
-        return [[item["name"], str(item["price"])] for item in results]
+        results = await asyncio.wait_for(bristol_search_async(query), timeout=7.0)
+        pairs = _to_pairs(results)
+        logger.info(f"Bristol: найдено {len(pairs)} товаров")
+        return pairs
+    except asyncio.TimeoutError:
+        logger.warning("Bristol: таймаут (7 сек), пропускаем")
+        return []
     except Exception as e:
-        logger.error(f"Bristol ошибка: {e}", exc_info=True)
+        logger.error(f"Bristol ошибка: {e}")
         return []
 
 
 async def fetch_maxi(query: str) -> List[List[str]]:
     from maxi import maxi_search
+
+    async def _do():
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, maxi_search, query)
+
     try:
-        loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(None, maxi_search, query)
-        logger.info(f"Maxi: найдено {len(results)} товаров")
-        return [[item["name"], str(item["price"])] for item in results]
+        pairs = _to_pairs(await asyncio.wait_for(_do(), timeout=6.0))
+        logger.info(f"Maxi: найдено {len(pairs)} товаров")
+        return pairs
+    except asyncio.TimeoutError:
+        logger.warning("Maxi: таймаут (6 сек), пропускаем")
+        return []
     except Exception as e:
-        logger.error(f"Maxi ошибка: {e}", exc_info=True)
+        logger.error(f"Maxi ошибка: {e}")
         return []
 
 
 async def fetch_yandex(query: str, place: str) -> List[List[str]]:
     from yandex import yandex_search
+
+    async def _do():
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, yandex_search, query, place)
+
     try:
-        loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(None, yandex_search, query, place)
-        logger.info(f"Yandex ({place}): найдено {len(results)} товаров")
-        return [[item["name"], str(item["price"])] for item in results]
+        pairs = _to_pairs(await asyncio.wait_for(_do(), timeout=6.0))
+        logger.info(f"Yandex ({place}): найдено {len(pairs)} товаров")
+        return pairs
+    except asyncio.TimeoutError:
+        logger.warning(f"Yandex ({place}): таймаут (6 сек), пропускаем")
+        return []
     except Exception as e:
-        logger.error(f"Yandex ({place}) ошибка: {e}", exc_info=True)
+        logger.error(f"Yandex ({place}) ошибка: {e}")
         return []
 
 
-# --- ОСНОВНАЯ ФУНКЦИЯ АГРЕГАЦИИ ---
-
 async def getAllDataAsync(search: str) -> Dict[str, List[List[str]]]:
-    logger.info(f"Поиск: выполняется новый запрос для '{search}'")
+    cache_key = search.lower().strip()
+    cached = _search_cache.get(cache_key)
+    if cached and time.time() - cached[1] < CACHE_TTL:
+        logger.info(f"Кэш: возвращены данные для '{search}'")
+        return cached[0]
+
+    logger.info(f"Поиск: выполняется запрос для '{search}'")
 
     tasks = [
         fetch_5ka(search),
         fetch_magnit(search),
         fetch_bristol(search),
         fetch_maxi(search),
-        fetch_yandex(search, "magnit_sem"),
         fetch_yandex(search, "lenta"),
     ]
-    market_names = ['5ka', 'magnit', 'bristol', 'maxi', 'yandex_magnit_sem', 'yandex_lenta']
+    market_names = ["5ka", "magnit", "bristol", "maxi", "yandex_lenta"]
 
-    # Параллельный запуск. Ошибка в одном НЕ ломает остальные.
-    results_list = await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        results_list = await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True), timeout=8.0)
+    except asyncio.TimeoutError:
+        logger.warning("Общий таймаут сбора данных (8 сек)")
+        results_list = [Exception("Общий таймаут")] * len(tasks)
 
-    market_returns = {}
+    market_returns: Dict[str, List[List[str]]] = {}
     for i, result in enumerate(results_list):
         name = market_names[i]
         if isinstance(result, Exception):
-            logger.error(f"Сбой при получении данных из {name}: {result}")
+            logger.error(f"Сбой {name}: {result}")
             market_returns[name] = []
         else:
             market_returns[name] = result
 
+    _search_cache[cache_key] = (market_returns, time.time())
     return market_returns

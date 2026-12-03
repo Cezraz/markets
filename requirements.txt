@@ -3,3 +3,4 @@ aiogram>=3.0.0
 pydantic-settings
 playwright==1.48.0
 cloudscraper
+setuptools

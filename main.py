@@ -9,6 +9,7 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from config_reader import config
 from aiogram.client.default import DefaultBotProperties
+from bristol import bristol_scraper
 from aiogram.utils.formatting import Text, Bold
 
 # Включаем логирование, чтобы не пропустить важные сообщения
@@ -18,6 +19,16 @@ bot = Bot(token=config.bot_token.get_secret_value(), default=DefaultBotPropertie
 #bot = Bot(token="")
 # Диспетчер
 dp = Dispatcher()
+
+
+@dp.startup()
+async def _warm_bristol():
+    # Фоном, чтобы не задерживать старт поллинга
+    asyncio.create_task(bristol_scraper.warmup())
+
+@dp.shutdown()
+async def _close_bristol():
+    await bristol_scraper.close()
 
 # Хэндлер на команду /start
 @dp.message(Command("start"))
