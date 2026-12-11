@@ -12,6 +12,28 @@ from selenium.webdriver.common.by import By
 from config_reader import config
 from urllib.parse import urlparse, parse_qs
 
+import re
+import shutil
+import sys
+
+
+def _chrome_major_version() -> int | None:
+    """Мажор установленной Chrome из реестра Windows."""
+    if sys.platform == "win32":
+        import winreg
+        for hive, path in (
+            (winreg.HKEY_CURRENT_USER, r"Software\Google\Chrome\BLBeacon"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Google\Chrome\BLBeacon"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Google\Chrome\BLBeacon"),
+        ):
+            try:
+                with winreg.OpenKey(hive, path) as k:
+                    ver, _ = winreg.QueryValueEx(k, "version")
+                    return int(str(ver).split(".")[0])
+            except OSError:
+                continue
+    return None
+
 logger = logging.getLogger(__name__)
 
 API_MARK = "api.mobile.bristol.ru/api/v3/products/search"
@@ -31,8 +53,31 @@ class BristolScraper:
         opts.add_argument("--disable-dev-shm-usage")
         opts.page_load_strategy = "eager"
         opts.set_capability("goog:loggingPrefs", {"performance": "ALL"})
-        return uc.Chrome(options=opts, headless=config.bristol_headless,
-                         use_subprocess=True)
+
+        kwargs = dict(options=opts, headless=config.bristol_headless,
+                      use_subprocess=True)
+        major = _chrome_major_version()
+        if major:
+            kwargs["version_main"] = major  # драйвер строго под наш Chrome
+
+        try:
+            return uc.Chrome(**kwargs)
+        except Exception as e:
+            msg = str(e)
+            if "This version of ChromeDriver only supports" not in msg:
+                raise
+            # Самолечение: берём версию браузера прямо из текста ошибки,
+            # сносим старый пропатченный драйвер и пробуем ещё раз.
+            m = re.search(r"Current browser version is (\d+)", msg)
+            if m:
+                kwargs["version_main"] = int(m.group(1))
+            logger.warning("Bristol: конфликт версий драйвера — чищу кэш UC "
+                           f"и повторяю (version_main={kwargs.get('version_main')})")
+            if sys.platform == "win32":
+                cache_dir = os.path.join(os.getenv("APPDATA", ""),
+                                         "undetected_chromedriver")
+                shutil.rmtree(cache_dir, ignore_errors=True)
+            return uc.Chrome(**kwargs)
 
     def _dismiss_modals(self):
         for text in ("Принять", "Да, оставить", "Да"):

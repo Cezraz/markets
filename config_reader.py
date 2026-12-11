@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     pyaterochka_store: str = "384T"  # код магазина
     bristol_headless: bool = True
     bristol_shop_number: str = "f2585371-966a-11ee-b6df-00505684e1a4"
+    yandex_geocoder_key: str | None = None
 
     # Начиная со второй версии pydantic, настройки класса настроек задаются
     # через model_config

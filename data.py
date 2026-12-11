@@ -54,24 +54,23 @@ async def fetch_5ka(query: str) -> List[List[str]]:
         return []
 
 
-async def fetch_magnit(query: str) -> List[List[str]]:
+async def fetch_magnit(query: str, store_code: str = "290053",
+                       store_type: str = "1") -> List[List[str]]:
     async def _do():
         url = "https://magnit.ru/webgate/v2/goods/search"
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             "Accept": "application/json",
             "Content-Type": "application/json",
             "X-Client-Name": "magnit",
             "Referer": "https://magnit.ru/",
         }
         payload = {
-            "includeForAdults": True,
-            "term": query,
+            "includeForAdults": True, "term": query,
             "pagination": {"offset": 0, "limit": 36},
             "sort": {"order": "desc", "type": "popularity"},
-            "storeCode": "290053",
-            "storeType": "1",
-            "catalogType": "1",
+            "storeCode": store_code, "storeType": store_type, "catalogType": "1",
         }
         loop = asyncio.get_running_loop()
         response = await loop.run_in_executor(
@@ -90,7 +89,7 @@ async def fetch_magnit(query: str) -> List[List[str]]:
 
     try:
         pairs = _to_pairs(await asyncio.wait_for(_do(), timeout=6.0))
-        logger.info(f"Magnit: найдено {len(pairs)} товаров")
+        logger.info(f"Magnit ({store_code}): найдено {len(pairs)} товаров")
         return pairs
     except asyncio.TimeoutError:
         logger.warning("Magnit: таймаут (6 сек), пропускаем")
@@ -153,18 +152,29 @@ async def fetch_yandex(query: str, place: str) -> List[List[str]]:
         return []
 
 
-async def getAllDataAsync(search: str) -> Dict[str, List[List[str]]]:
-    cache_key = search.lower().strip()
+async def getAllDataAsync(search: str, user_id: int | None = None) -> Dict[str, List[List[str]]]:
+    import locations
+    from magnit_stores import store_type_param
+
+    mg_code, mg_type = "290053", "1"
+    if user_id is not None:
+        chosen = locations.get_store(user_id, "magnit")
+        if chosen:
+            mg_code = chosen["code"]
+            mg_type = store_type_param(mg_code, chosen["type_v2"])
+
+    # ВАЖНО: магазин в ключе кэша, иначе пользователи получат чужие цены
+    cache_key = f"{search.lower().strip()}|{mg_code}"
     cached = _search_cache.get(cache_key)
     if cached and time.time() - cached[1] < CACHE_TTL:
         logger.info(f"Кэш: возвращены данные для '{search}'")
         return cached[0]
 
-    logger.info(f"Поиск: выполняется запрос для '{search}'")
+    logger.info(f"Поиск: '{search}' (Магнит {mg_code})")
 
     tasks = [
         fetch_5ka(search),
-        fetch_magnit(search),
+        fetch_magnit(search, mg_code, mg_type),
         fetch_bristol(search),
         fetch_maxi(search),
         fetch_yandex(search, "lenta"),
